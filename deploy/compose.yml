@@ -1,0 +1,16 @@
+services:
+  engine:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 210s
+    environment:
+      NODE_ENV: production
+      ORCH_HOST: 0.0.0.0
+      PORT: 4317
+      ORCH_SECURE_COOKIES: "1"
+      DATABASE_URL: ${DATABASE_URL:?Set the production Postgres URL}
+      ORCH_MASTER_KEY: ${ORCH_MASTER_KEY:?Set a stable base64-encoded 32-byte master key}
+    ports:
+      - "127.0.0.1:4317:4317"

@@ -51,6 +51,13 @@ Accounts live in the engine service, next to runs, so the embedded database work
 
 Set `ORCH_SECURE_COOKIES=1` when serving over HTTPS. Sign-in with GitHub or Google isn't built yet.
 
+### Deployment
+
+The frontend can run on Vercel while the engine runs as a persistent container
+with Postgres. See [deploy/README.md](deploy/README.md) for the Docker image,
+host settings, health check, Vercel rewrite configuration, and the additional
+work needed to host the API and workers as Vercel Services and Daemons.
+
 ## The command line
 
 The CLI runs trees locally without accounts, using `OPENROUTER_API_KEY` from `.env`. Try the example with mock models first:

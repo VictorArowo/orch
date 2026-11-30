@@ -35,6 +35,7 @@ import { OpenRouterGateway } from "../gateway/openrouter.ts";
 import { redact } from "../gateway/redact.ts";
 import { loadMasterKeys } from "../server/crypto.ts";
 import { serve } from "../server/server.ts";
+import { listenOptions } from "../server/config.ts";
 import { describeTarget, openStore } from "../store/open.ts";
 import type { SqlStore } from "../store/sql-store.ts";
 import { modelsUsed, renderPlan, renderSummary, renderTree } from "./render.ts";
@@ -50,6 +51,7 @@ Usage:
   orch skip <run-id> <step-id>...
   orch show <run-id> [<step-id>]
   orch runs
+  orch serve [--host <address>] [--port <n>]
   orch export-demo <run-id> <slug> [--out <file>]
 
 Options for plan and run:
@@ -85,6 +87,7 @@ type Flags = {
   yes?: boolean;
   "no-live"?: boolean;
   port?: string;
+  host?: string;
   help?: boolean;
 };
 
@@ -574,6 +577,13 @@ async function cmdRuns(flags: Flags) {
 
 async function cmdServe(flags: Flags) {
   if (flags.mock) throw new UsageError("the engine service only runs real models; use --mock with orch run instead");
+  const listen = listenOptions(flags, process.env);
+  if (process.env.NODE_ENV === "production" && !process.env.ORCH_MASTER_KEY && !process.env.ORCH_MASTER_KEYS) {
+    throw new UsageError("set ORCH_MASTER_KEY or ORCH_MASTER_KEYS in production so stored keys survive deployments");
+  }
+  if (process.env.NODE_ENV === "production" && !process.env.DATABASE_URL && !flags.db) {
+    throw new UsageError("set DATABASE_URL in production, or pass --db with an explicitly persistent database directory");
+  }
   // Stored keys are encrypted with a master key kept outside the database.
   // Locally one is made in .orch/master.key if ORCH_MASTER_KEY isn't set.
   const generated = !process.env.ORCH_MASTER_KEY && !process.env.ORCH_MASTER_KEYS && !existsSync(".orch/master.key");
@@ -585,13 +595,21 @@ async function cmdServe(flags: Flags) {
     store,
     master,
     root: process.cwd(),
-    port: int(flags.port) ?? 4317,
+    ...listen,
     planCapUsd,
     secureCookies: process.env.ORCH_SECURE_COOKIES === "1",
   };
   const server = await serve(serveOpts);
   console.log(`orch engine on ${server.url}. Runs use each account's own OpenRouter key. Ctrl-C to stop.`);
-  await new Promise<void>((resolve) => process.once("SIGINT", () => resolve()));
+  await new Promise<void>((resolve) => {
+    const stop = () => {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      resolve();
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
   console.log("Stopping: pausing runs in progress…");
   await server.close();
   await store.close();
@@ -635,6 +653,7 @@ async function main() {
       yes: { type: "boolean", short: "y" },
       "no-live": { type: "boolean" },
       port: { type: "string" },
+      host: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });

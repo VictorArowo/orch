@@ -184,6 +184,7 @@ describe("accounts", () => {
     await start();
     const c = client();
     expect((await c.call("/api/config")).status).toBe(200);
+    expect((await c.call("/api/health")).json).toEqual({ ok: true });
     for (const path of ["/api/me", "/api/panels", "/api/runs", "/api/keys", "/api/trees"]) expect((await c.call(path)).status).toBe(401);
   });
 

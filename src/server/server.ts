@@ -203,6 +203,10 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
   // ---- Routes ----
 
   const open: [string, RegExp, PublicHandler][] = [
+    ["GET", /^\/api\/health$/, async () => {
+      await store.sql.query("SELECT 1");
+      return { ok: true };
+    }],
     ["GET", /^\/api\/demos$/, async () => demoSummaries],
     ["GET", /^\/api\/demos\/([\w-]+)$/, async ({ params }) => {
       const recording = recordings.get(params[0]!);
