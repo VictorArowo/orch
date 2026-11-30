@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { treeToJson } from "../core/check-tree.ts";
+import { recordRun } from "../core/recording.ts";
 import { estimateTree } from "../core/estimate.ts";
 import type { Drafted } from "../core/events.ts";
 import { formatUsd, usdToNanos } from "../core/money.ts";
@@ -49,6 +50,7 @@ Usage:
   orch skip <run-id> <step-id>...
   orch show <run-id> [<step-id>]
   orch runs
+  orch export-demo <run-id> <slug> [--out <file>]
 
 Options for plan and run:
   --mock               use the built-in mock models (no key, no network, no cost)
@@ -595,6 +597,23 @@ async function cmdServe(flags: Flags) {
   await store.close();
 }
 
+async function cmdExportDemo(args: string[], flags: Flags) {
+  const [runId, slug] = args;
+  if (!runId || !slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+    throw new UsageError("use export-demo <run-id> <slug>, with a lowercase, hyphen-separated slug");
+  }
+  const store = await connect(flags);
+  try {
+    const recording = recordRun(await store.readEvents(runId), slug);
+    const path = flags.out ?? `.orch/exports/${slug}.json`;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(recording, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    console.log(`Exported ${path}. Review its prompts and outputs before copying it into demos/ for public access. Owner removed; recognizable API keys masked.`);
+  } finally {
+    await store.close();
+  }
+}
+
 async function main() {
   loadEnv();
   const { values, positionals } = parseArgs({
@@ -640,6 +659,8 @@ async function main() {
       return cmdShow(args, flags);
     case "runs":
       return cmdRuns(flags);
+    case "export-demo":
+      return cmdExportDemo(args, flags);
     case "serve":
       return cmdServe(flags);
     default:

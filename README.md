@@ -26,6 +26,20 @@ Settings also covers your profile, password, default panel and spending limits, 
 
 `pnpm dev` runs `orch serve` on port 4317 and the Next.js app on port 3000, which forwards `/api` to the engine. To run them separately, use `pnpm serve` and `pnpm --filter web dev`.
 
+### Replay and recorded demos
+
+Open a finished, paused or stopped run and choose **Replay**. Play it through, change speed, move one event at a time, or scrub backward and forward. The canvas, inspector and spend all show the same point in the log, including branches opening, reviews, edits and re-runs. Playback shortens long waits while retaining the recorded timestamps. It is read-only and makes no model calls.
+
+The **Demos** page is public: visitors can replay curated recordings without an account or key. Account runs stay private; the public routes only read reviewed JSON files from `demos/`, loaded when the engine starts. No recordings ship yet.
+
+To prepare a completed run for the gallery, stop the engine first if it shares the embedded database, then export it:
+
+```bash
+pnpm orch export-demo <run-id> <slug>
+```
+
+This saves `.orch/exports/<slug>.json` without overwriting an existing file. `--out <file>` chooses a different destination. Export removes the account owner, replaces the run ID with the slug, and masks recognizable API keys. **Prompts, outputs and review notes remain in the file**: review them for private information before copying the file into `demos/` and restarting the engine. Remove the file and restart to withdraw it. Mock recordings are visibly labeled with simulated outputs and costs.
+
 ### Accounts and keys
 
 Accounts live in the engine service, next to runs, so the embedded database works without a separate auth server.
@@ -90,6 +104,7 @@ orch rerun <run-id> <step-id>... [--model <id>] [--cascade]
 orch skip <run-id> <step-id>...
 orch show <run-id> [<step-id>]
 orch runs
+orch export-demo <run-id> <slug> [--out <file>]
 orch serve [--port <n>]
 ```
 
@@ -154,7 +169,7 @@ orch ships six panels in [panels/](panels). They all cast the same roles (planne
 
 ## How it works
 
-Everything that happens in a run is an event in an append-only log: steps starting, budget reservations, model calls finishing, reviews, send-backs. Run state is never stored directly. It is folded from the log, which is what makes resuming and (later) replay straightforward.
+Everything that happens in a run is an event in an append-only log: steps starting, budget reservations, model calls finishing, reviews, send-backs. Run state is never stored directly. It is folded from the log, which is what makes resuming and replay straightforward.
 
 Ready leaf steps go onto a job queue in Postgres. Workers claim jobs with `FOR UPDATE SKIP LOCKED` under a lease they keep renewing, and every decision that touches the budget or the queue happens under a per-run row lock. A worker that loses its lease can't write to the run any more. When a process dies, `orch resume` hands its jobs back straight away if it can tell the process is gone, or once the lease runs out if it can't.
 

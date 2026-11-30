@@ -87,6 +87,7 @@ export function Header() {
         </nav>
       )}
       <div className="ml-auto flex items-center gap-4">
+        <NavLink href="/demos">Demos</NavLink>
         {me && me.gateway === "openrouter" && !me.keys.some((k) => k.provider === "openrouter") && (
           <Link href="/settings#keys" className="note text-[13px] text-red hover:underline">
             Connect an OpenRouter key to run anything

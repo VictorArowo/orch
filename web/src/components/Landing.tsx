@@ -59,6 +59,7 @@ export function Landing() {
             get checked, get sent back and finish.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-4">
+            <Link href="/demos" className="text-[15px] text-blue underline-offset-4 hover:underline">Recorded demos</Link>
             <Link href="/signup" className="inline-flex h-11 items-center rounded-[5px] bg-ink px-5 text-[15px] font-medium text-paper hover:bg-ink-soft">
               Create an account
             </Link>

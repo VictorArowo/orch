@@ -19,11 +19,13 @@ import { dummyHash, hashPassword, verifyPassword, type MasterKeys } from "./cryp
 import { authorizeUrl, checkKey, exchangeCode, KeyRejectedError, looksLikeOpenRouterKey, newPkce, type Fetch } from "./openrouter-account.ts";
 import { RateLimiter } from "./rate-limit.ts";
 import { SavedTrees } from "./trees.ts";
+import { loadRecordings } from "./recordings.ts";
+import { recordingSummary } from "../core/recording.ts";
 
 // The engine as an HTTP service for the web app: accounts and sessions,
 // stored keys, drafting and checking trees, and runs that each user starts
-// and follows as a stream of events. Every route but sign-up, sign-in and
-// config needs a session, and everything is scoped to its owner.
+// and follows as a stream of events. Account data needs a session and is
+// scoped to its owner; curated demo files are served separately in public.
 
 export interface ServeOptions {
   store: SqlStore;
@@ -104,6 +106,8 @@ function money(v: unknown, name: string): number {
 
 export async function serve(opts: ServeOptions): Promise<{ url: string; close(): Promise<void>; engine: Engine; accounts: AccountStore }> {
   const { store, root } = opts;
+  const recordings = loadRecordings(root);
+  const demoSummaries = [...recordings.values()].map(recordingSummary);
   // Every run calls real models on its owner's key.
   const GATEWAY = "openrouter";
   const fetchFn = opts.fetch ?? fetch;
@@ -199,6 +203,12 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
   // ---- Routes ----
 
   const open: [string, RegExp, PublicHandler][] = [
+    ["GET", /^\/api\/demos$/, async () => demoSummaries],
+    ["GET", /^\/api\/demos\/([\w-]+)$/, async ({ params }) => {
+      const recording = recordings.get(params[0]!);
+      if (!recording) throw new HttpError(404, "no such demo");
+      return recording;
+    }],
     ["GET", /^\/api\/config$/, async () => ({ gateway: GATEWAY, limits: DEFAULT_LIMITS, planCapUsd: opts.planCapUsd ?? 0.1 })],
 
     [
@@ -491,6 +501,12 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
     ],
 
     // ---- Runs ----
+
+    ["GET", /^\/api\/runs\/([\w-]+)\/recording$/, async ({ user, params }) => {
+      const runId = params[0]!;
+      await ownRun(user, runId);
+      return { events: await store.readEvents(runId) };
+    }],
 
     [
       "GET",

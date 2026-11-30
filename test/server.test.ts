@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, mkdtempSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RunEvent } from "../src/core/events.ts";
+import { recordRun } from "../src/core/recording.ts";
+import { harness, tree } from "./helpers.ts";
 import { apply, emptyState } from "../src/core/state.ts";
 import type { Gateway } from "../src/gateway/gateway.ts";
 import { MockGateway } from "../src/gateway/mock.ts";
@@ -62,6 +64,30 @@ async function start(extra: Partial<ServeOptions> = {}) {
 afterEach(async () => {
   await server?.close();
   await store?.close();
+});
+
+it("serves only curated recordings publicly, without starting model calls", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-demos-"));
+  const h = await harness();
+  try {
+    await h.run(tree({ id: "one", role: "worker" }));
+    const recording = recordRun(h.events, "sample");
+    mkdirSync(join(root, "demos"));
+    writeFileSync(join(root, "demos", "sample.json"), JSON.stringify(recording));
+    let calls = 0;
+    await start({ root, openRouter: () => { calls++; return standIn(); } });
+    const visitor = client();
+    expect((await visitor.call("/api/demos")).json).toEqual([expect.objectContaining({ id: "sample", gateway: "mock" })]);
+    expect((await visitor.call("/api/demos/sample")).json).toEqual(recording);
+    expect((await visitor.call("/api/demos/missing")).status).toBe(404);
+    expect((await visitor.call("/api/demos/sample", {})).status).toBe(404);
+    expect((await visitor.call("/api/runs/sample/recording")).status).toBe(401);
+    expect(calls).toBe(0);
+    expect(await store.listRuns()).toEqual([]);
+  } finally {
+    await h.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // A browser: one cookie jar, JSON requests.
@@ -219,6 +245,9 @@ describe("runs belong to their account", () => {
     const tail = await stream(c, runId, (e) => e.type === "run.done", events.length - 3);
     expect(tail.map((e) => e.seq)).toEqual([events.length - 2, events.length - 1, events.length]);
     expect((await c.call<{ runId: string; status: string }[]>("/api/runs")).json.map((r) => r.status)).toEqual(["done"]);
+    const recording = await c.call<{ events: RunEvent[] }>(`/api/runs/${runId}/recording`);
+    expect(recording.status).toBe(200);
+    expect(recording.json.events).toEqual(events);
   });
 
   it("hides one account's runs and trees from another", async () => {
@@ -230,6 +259,10 @@ describe("runs belong to their account", () => {
     expect((await b.call<unknown[]>("/api/runs")).json).toEqual([]);
     expect((await b.call(`/api/runs/${runId}/pause`, {})).status).toBe(404);
     expect((await b.call(`/api/runs/${runId}/resume`, {})).status).toBe(404);
+    expect((await b.call(`/api/runs/${runId}/recording`)).status).toBe(404);
+    expect((await client().call(`/api/runs/${runId}/recording`)).status).toBe(401);
+    expect((await client().call(`/api/demos/${runId}`)).status).toBe(404);
+    expect((await client().call(`/api/demos`)).json).toEqual([]);
     const res = await fetch(`${server.url}/api/runs/${runId}/events`, { headers: { cookie: b.cookie() } });
     expect(res.status).toBe(404);
     expect((await b.call(`/api/trees/${saved.id}`)).status).toBe(404);

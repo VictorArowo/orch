@@ -1,6 +1,7 @@
 "use client";
 
 import type { RunEvent } from "orch/src/core/events.ts";
+import Link from "next/link";
 import { formatUsd } from "orch/src/core/money.ts";
 import { apply, emptyState, isLeaf, isStale, stepCost, stepStatus, treeOrder, type RunState, type StepState } from "orch/src/core/state.ts";
 import { viewOfRun, type ViewNode } from "orch/src/view/view.ts";
@@ -67,7 +68,7 @@ function leafCard(state: RunState, step: StepState, started: Map<string, string>
   return card;
 }
 
-function cardsFor(state: RunState, view: ViewNode, started: Map<string, string>, now: number): Record<string, CardInfo> {
+export function cardsFor(state: RunState, view: ViewNode, started: Map<string, string>, now: number): Record<string, CardInfo> {
   const out: Record<string, CardInfo> = {};
   const visit = (n: ViewNode) => {
     if (n.kind === "leaf") out[n.id] = leafCard(state, state.steps[n.id]!, started, now);
@@ -219,6 +220,9 @@ export function RunView({ runId }: { runId: string }) {
             </span>
           </div>
           <div className="ml-auto flex items-center gap-3">
+            {state.status !== "running" && (
+              <Link href={`/runs/${runId}/replay`} className="text-[14px] text-blue underline-offset-4 hover:underline">Replay</Link>
+            )}
             {state.status === "done" && (
               <Button tone="primary" onClick={() => setReading(true)}>
                 Read the result

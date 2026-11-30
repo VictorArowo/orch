@@ -179,7 +179,7 @@ Later, if it's still fun:
 2. Planner. Goal to tree with roles and estimates. Try it on ten varied goals and tune it until the trees look sensible. (Done.)
 3. Tree editor and live run view. Shape a plan in the browser, run it, and watch it live. (Done.)
 4. Steering. Pause, edit, swap models and re-run, including stale-output tracking. (Done.)
-5. Inspector, replay and public demo. Record three or four good runs and make them replayable on the site. (Accounts, connecting OpenRouter and encrypted key storage were brought forward and are done.)
+5. Inspector, replay and public demo. The inspector, event-by-event replay, playback controls, public gallery and deliberate recording export are done. Still to do: record and review three or four good real-model runs, publish them in the gallery, and choose hosting. Account runs remain private; the gallery serves only curated files. (Accounts, connecting OpenRouter and encrypted key storage were brought forward and are done.)
 6. Write-up. A post in the style of the others, for example "the same goal with three panels": what the trees looked like, where models disagreed, and what each run cost.
 
 ## Open decisions

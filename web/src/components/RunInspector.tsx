@@ -131,7 +131,7 @@ function Attempt({ state, attempt }: { state: RunState; attempt: AttemptState })
   );
 }
 
-export function RunInspector({ state, selected }: { state: RunState; selected?: string | undefined; version: number }) {
+export function RunInspector({ state, selected, readOnly = false }: { state: RunState; selected?: string | undefined; version: number; readOnly?: boolean }) {
   const isTemplate = !!selected?.endsWith(".template") && !state.steps[selected];
   const id = isTemplate ? undefined : selected;
   const step = id ? state.steps[id] : undefined;
@@ -145,7 +145,7 @@ export function RunInspector({ state, selected }: { state: RunState; selected?: 
           <div className="mt-0.5 text-[12px] text-graphite">{selected}</div>
         </div>
         {owner?.spec.template?.instructions && <p className="text-[14px] leading-relaxed text-ink-soft">{owner.spec.template.instructions}</p>}
-        <StepControls key={selected} state={state} id={selected} />
+        {!readOnly && <StepControls key={selected} state={state} id={selected} />}
       </div>
     );
   }
@@ -187,7 +187,7 @@ export function RunInspector({ state, selected }: { state: RunState; selected?: 
       {step.error && <p className="note text-[13px] text-red">{step.error}</p>}
       {step.skipped && <p className="note text-[13px] text-graphite">Skipped: the steps after it got no output from it.</p>}
       {(step.edits ?? 0) > 0 && <p className="note text-[13px] text-blue">Edited during the run.</p>}
-      <StepControls key={step.id} state={state} id={step.id} />
+      {!readOnly && <StepControls key={step.id} state={state} id={step.id} />}
       {isLeaf(step) ? (
         attempts.length ? (
           attempts.map((a) => <Attempt key={a.id} state={state} attempt={a} />)
