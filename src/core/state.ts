@@ -76,6 +76,9 @@ export interface StepState {
   edits?: number;
   // For parallel steps that fan out over another step's output.
   expanded: boolean;
+  expansions?: number;
+  expandedFromVersion?: string;
+  retiredCostNanos?: Nanos;
 }
 
 export interface RunState {
@@ -219,8 +222,26 @@ export function apply(state: RunState, e: RunEvent): RunState {
     case "step.expanded": {
       const step = mustStep(state, e.stepId);
       step.expanded = true;
+      step.expansions = (step.expansions ?? 0) + 1;
+      if (step.spec.itemsFrom) step.expandedFromVersion = versionOf(state, step.spec.itemsFrom);
       step.childIds = e.children.map((c) => c.id);
       for (const c of e.children) addStep(state, c, step.id, step.depth + 1);
+      break;
+    }
+    case "step.reset": {
+      const step = mustStep(state, e.stepId);
+      step.retiredCostNanos = stepCost(state, step.id);
+      const removed = new Set<string>();
+      const retire = (id: string) => {
+        for (const child of mustStep(state, id).childIds) retire(child);
+        removed.add(id);
+        delete state.steps[id];
+      };
+      step.childIds.forEach(retire);
+      state.order = state.order.filter((id) => !removed.has(id));
+      step.childIds = [];
+      step.expanded = false;
+      delete step.expandedFromVersion;
       break;
     }
     case "attempt.started": {
@@ -415,8 +436,8 @@ export function stepStatus(state: RunState, id: string): StepStatus {
   return "pending";
 }
 
-// Leaves that read a step's output, directly or through other steps, so
-// would need re-running if it changed.
+// Steps that read changed output, including fan-out boxes that read a list.
+// Boxes must be included even when their old list made no branches.
 export function dependentsOf(state: RunState, ids: string[]): string[] {
   const changed = new Set<string>();
   const addSubtree = (id: string) => {
@@ -432,11 +453,24 @@ export function dependentsOf(state: RunState, ids: string[]): string[] {
   };
   markAncestors();
   const out: string[] = [];
+  const fanouts = new Set<string>();
   let grew = true;
   while (grew) {
     grew = false;
     for (const id of state.order) {
       const step = state.steps[id]!;
+      if (step.spec.itemsFrom && changed.has(step.spec.itemsFrom) && !fanouts.has(id)) {
+        fanouts.add(id);
+        out.push(id);
+        const collect = (child: string) => {
+          if (isLeaf(state.steps[child]!) && !changed.has(child)) out.push(child);
+          state.steps[child]!.childIds.forEach(collect);
+        };
+        step.childIds.forEach(collect);
+        addSubtree(id);
+        markAncestors();
+        grew = true;
+      }
       if (!isLeaf(step) || changed.has(id)) continue;
       if (inputIds(state, id).some((i) => changed.has(i))) {
         changed.add(id);
@@ -488,9 +522,17 @@ function fnv1a(s: string): string {
 // A version names the exact output a step currently provides: the accepted
 // attempt for a leaf, and a hash of its children's versions for a composite.
 export function versionOf(state: RunState, id: string): string {
-  const step = state.steps[id]!;
+  const step = state.steps[id];
+  if (!step) return "";
   if (isLeaf(step)) return step.acceptedAttemptId ?? "";
-  return "v" + fnv1a(step.childIds.map((c) => `${c}=${versionOf(state, c)}`).join(";"));
+  // Preserve the version format of existing logs for their first expansion.
+  const generation = (step.expansions ?? 0) > 1 ? `generation=${step.expansions};` : "";
+  return "v" + fnv1a(generation + step.childIds.map((c) => `${c}=${versionOf(state, c)}`).join(";"));
+}
+
+export function needsExpansion(state: RunState, id: string): boolean {
+  const step = state.steps[id]!;
+  return !!step.spec.itemsFrom && step.expanded && step.expandedFromVersion !== versionOf(state, step.spec.itemsFrom);
 }
 
 // A done step is stale when an input it read has since changed, or is stale itself.
@@ -498,8 +540,17 @@ export function isStale(state: RunState, id: string, memo = new Map<string, bool
   const cached = memo.get(id);
   if (cached !== undefined) return cached;
   memo.set(id, false);
-  const step = state.steps[id]!;
+  const step = state.steps[id];
+  if (!step) { memo.set(id, true); return true; }
   let stale = false;
+  // A branch still belongs to its original list even when its explicit
+  // inputs don't include that list. Empty fan-outs can be stale too.
+  for (let cur: StepState | undefined = step; cur; cur = cur.parentId ? state.steps[cur.parentId] : undefined) {
+    if (cur.spec.itemsFrom && cur.expanded && (needsExpansion(state, cur.id) || isStale(state, cur.spec.itemsFrom, memo))) {
+      stale = true;
+      break;
+    }
+  }
   if (isLeaf(step)) {
     const accepted = step.acceptedAttemptId ? state.attempts[step.acceptedAttemptId] : undefined;
     if (accepted) {
@@ -511,10 +562,24 @@ export function isStale(state: RunState, id: string, memo = new Map<string, bool
       }
     }
   } else {
-    stale = step.childIds.some((c) => isStale(state, c, memo));
+    stale ||= step.childIds.some((c) => isStale(state, c, memo));
   }
   memo.set(id, stale);
   return stale;
+}
+
+// Rebuild a stale list's box once, rather than asking to rerun its retired
+// leaves individually. This also exposes a stale fan-out with zero children.
+export function staleRerunTargets(state: RunState): string[] {
+  const targets: string[] = [];
+  const visit = (id: string) => {
+    const step = state.steps[id]!;
+    if (needsExpansion(state, id)) { targets.push(id); return; }
+    if (isLeaf(step) && stepStatus(state, id) === "done" && isStale(state, id)) targets.push(id);
+    step.childIds.forEach(visit);
+  };
+  if (state.rootId) visit(state.rootId);
+  return targets;
 }
 
 export function outputOf(state: RunState, id: string): string {
@@ -529,7 +594,7 @@ export function outputOf(state: RunState, id: string): string {
 
 export function stepCost(state: RunState, id: string): Nanos {
   const step = state.steps[id]!;
-  if (!isLeaf(step)) return step.childIds.reduce((sum, c) => sum + stepCost(state, c), 0);
+  if (!isLeaf(step)) return step.childIds.reduce((sum, c) => sum + stepCost(state, c), step.retiredCostNanos ?? 0);
   let total = 0;
   for (const a of step.attemptIds) for (const c of state.attempts[a]!.callIds) total += state.calls[c]!.costNanos;
   return total;

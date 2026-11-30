@@ -65,6 +65,9 @@ export type EventBody =
   | { type: "run.done" }
   | { type: "run.stopped"; reason: string }
   | { type: "step.expanded"; stepId: string; children: StepSpec[]; requested: number }
+  // Retire a fan-out's current branches before rebuilding from a new list.
+  // Old attempts and calls stay in the log and in replay.
+  | { type: "step.reset"; stepId: string }
   | {
       type: "attempt.started";
       stepId: string;

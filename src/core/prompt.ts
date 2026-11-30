@@ -91,7 +91,7 @@ export function parseList(text: string): string[] {
   const value = extractJson(text, "[");
   if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw new Error("expected a JSON array of strings");
   const items = value.map((v) => v.trim()).filter(Boolean);
-  if (!items.length) throw new Error("the list is empty");
+  if (value.length && !items.length) throw new Error("the list contains only empty strings");
   return items;
 }
 

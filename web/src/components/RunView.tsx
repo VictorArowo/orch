@@ -3,7 +3,7 @@
 import type { RunEvent } from "orch/src/core/events.ts";
 import Link from "next/link";
 import { formatUsd } from "orch/src/core/money.ts";
-import { apply, emptyState, isLeaf, isStale, stepCost, stepStatus, treeOrder, type RunState, type StepState } from "orch/src/core/state.ts";
+import { apply, emptyState, isLeaf, isStale, staleRerunTargets, stepCost, stepStatus, type RunState, type StepState } from "orch/src/core/state.ts";
 import { viewOfRun, type ViewNode } from "orch/src/view/view.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, type CardInfo, type CardStatus } from "./Canvas";
@@ -163,10 +163,7 @@ export function RunView({ runId }: { runId: string }) {
     return ids;
   }, [version]);
 
-  const stale = useMemo(
-    () => treeOrder(state).filter((id) => isLeaf(state.steps[id]!) && stepStatus(state, id) === "done" && isStale(state, id)),
-    [version],
-  );
+  const stale = useMemo(() => staleRerunTargets(state), [version]);
 
   async function rerunStale() {
     setBusy(true);

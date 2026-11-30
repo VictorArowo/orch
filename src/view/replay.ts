@@ -5,7 +5,7 @@ export const EVENT_LABELS: Record<EventType, string> = {
   "run.created": "Plan ready", "run.drafted": "Drafting cost recorded",
   "run.started": "Run started", "run.paused": "Run paused", "run.resumed": "Run resumed",
   "run.done": "Run finished", "run.stopped": "Run stopped",
-  "step.expanded": "Branches opened", "attempt.started": "Attempt started",
+  "step.expanded": "Branches opened", "step.reset": "Branches retired for rebuilding", "attempt.started": "Attempt started",
   "call.reserved": "Model call started", "call.finished": "Model replied", "call.failed": "Model call failed",
   "attempt.output": "Output recorded", "review.decided": "Review decided", "attempt.rejected": "Sent back",
   "step.done": "Step finished", "step.failed": "Step failed", "step.blocked": "Waiting on budget",

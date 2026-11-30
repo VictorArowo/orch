@@ -16,6 +16,7 @@ import {
   epochAttempts,
   inputIds,
   isLeaf,
+  needsExpansion,
   outputOf,
   stepStatus,
   versionOf,
@@ -182,39 +183,70 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
     await this.tick(runId);
   }
 
-  // Run a leaf again, optionally on another model. Steps that read its old
-  // output become stale; they are left alone unless re-run too.
   // Re-run steps, optionally on another model. A box re-runs every finished
   // step inside it. With `cascade`, steps that read their output re-run too;
   // otherwise those are left alone and show as stale.
   async rerun(runId: string, stepIds: string[], opts: { model?: string; cascade?: boolean } = {}): Promise<string[]> {
     const before = await this.refresh(runId);
     if (opts.model) await this.gatewayFor(before.owner).price(opts.model);
-    const { result } = await this.locked<string[]>(runId, (s) => {
+    const { result } = await this.locked<string[]>(runId, (s, ctx) => {
       const targets: string[] = [];
+      const rebuild = new Set<string>();
+      const boxes = new Set<string>();
       const finished = (id: string) => ["done", "failed"].includes(s.steps[id]!.leafStatus);
-      const leavesUnder = (id: string): string[] => {
+      const collect = (id: string): void => {
         const step = s.steps[id]!;
-        return isLeaf(step) ? [id] : step.childIds.flatMap(leavesUnder);
+        if (!isLeaf(step)) boxes.add(id);
+        if (needsExpansion(s, id) || (step.spec.itemsFrom && step.expanded && stepIds.includes(step.spec.itemsFrom))) rebuild.add(id);
+        else if (isLeaf(step)) { if (finished(id)) targets.push(id); }
+        else step.childIds.forEach(collect);
       };
       for (const id of stepIds) {
         const step = s.steps[id];
         if (!step) throw new Error(`no step "${id}" in run ${runId}`);
-        const leaves = leavesUnder(id).filter(finished);
         if (isLeaf(step) && !finished(id)) throw new Error(`"${id}" hasn't finished yet`);
-        if (!leaves.length) throw new Error(`nothing in "${id}" has finished yet`);
-        targets.push(...leaves);
+        for (let parent = step.parentId; parent; parent = s.steps[parent]?.parentId) {
+          if (needsExpansion(s, parent) && !stepIds.includes(parent) && !stepIds.includes(s.steps[parent]!.spec.itemsFrom!)) {
+            throw new Error(`the list for "${parent}" has changed; re-run that fan-out to rebuild its branches`);
+          }
+        }
+        const size = targets.length + rebuild.size;
+        collect(id);
+        if (size === targets.length + rebuild.size && !rebuild.has(id)) throw new Error(`nothing in "${id}" has finished yet`);
       }
-      if (opts.cascade) for (const d of dependentsOf(s, targets)) if (finished(d)) targets.push(d);
-      const unique = [...new Set(targets)];
-      const events: EventBody[] = unique.map((id) => {
+      // Rerunning a whole box explicitly selects both the list producer and
+      // its fan-outs, even when the caller did not ask for a wider cascade.
+      for (const id of boxes) {
+        const step = s.steps[id]!;
+        if (step.spec.itemsFrom && step.expanded && targets.includes(step.spec.itemsFrom)) rebuild.add(id);
+      }
+      if (opts.cascade) for (const d of dependentsOf(s, [...targets, ...rebuild])) {
+        if (s.steps[d]!.spec.itemsFrom && s.steps[d]!.expanded) rebuild.add(d);
+        else if (isLeaf(s.steps[d]!) && finished(d)) targets.push(d);
+      }
+      const insideRebuild = (id: string): boolean => {
+        for (let parent = s.steps[id]?.parentId; parent; parent = s.steps[parent]?.parentId) if (rebuild.has(parent)) return true;
+        return false;
+      };
+      const roots = [...rebuild].filter((id) => !insideRebuild(id));
+      // Structural changes cannot retire a worker's current step. Check under
+      // the same run lock as the reset, so queueing cannot race this decision.
+      for (const id of ctx.activeStepIds) if (insideRebuild(id)) {
+        throw new Error("pause the run and wait for branch work to settle before rebuilding its fan-out");
+      }
+      for (const call of Object.values(s.calls)) if (call.status === "open" && insideRebuild(call.stepId)) {
+        throw new Error("resume interrupted branch work before rebuilding its fan-out");
+      }
+      const unique = [...new Set(targets)].filter((id) => !insideRebuild(id));
+      const events: EventBody[] = roots.map((stepId) => ({ type: "step.reset", stepId }));
+      events.push(...unique.map((id): EventBody => {
         const e: EventBody = { type: "step.rerun", stepId: id };
         // A new model applies to the steps asked for, not to their dependents.
         if (opts.model && stepIds.includes(id)) e.model = opts.model;
         return e;
-      });
+      }));
       if (s.status !== "running") events.push({ type: "run.resumed" });
-      return { events, result: unique };
+      return { events, result: [...unique, ...roots] };
     });
     await this.tick(runId);
     return result!;
@@ -393,12 +425,13 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
       const from = step.spec.itemsFrom;
       if (step.expanded || !from || stepStatus(s, from) !== "done") continue;
       const source = s.steps[from]!;
-      const items = s.attempts[source.acceptedAttemptId!]!.items ?? [];
+      const items = source.acceptedAttemptId ? (s.attempts[source.acceptedAttemptId]?.items ?? []) : [];
       let size = 0;
       walk(step.spec.template!, () => size++);
       const room = Math.max(0, Math.floor((s.limits.maxSteps - stepCount) / Math.max(1, size)));
       const kept = items.slice(0, Math.min(s.limits.maxFanOut, room));
-      const children = expandTemplate(step.spec, kept);
+      const generation = step.expansions ?? 0;
+      const children = expandTemplate(generation ? { ...step.spec, id: `${id}.g${generation + 1}` } : step.spec, kept);
       stepCount += kept.length * size;
       expansions.push({ type: "step.expanded", stepId: id, children, requested: items.length });
     }

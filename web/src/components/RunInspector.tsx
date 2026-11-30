@@ -187,6 +187,7 @@ export function RunInspector({ state, selected, readOnly = false }: { state: Run
       {step.error && <p className="note text-[13px] text-red">{step.error}</p>}
       {step.skipped && <p className="note text-[13px] text-graphite">Skipped: the steps after it got no output from it.</p>}
       {(step.edits ?? 0) > 0 && <p className="note text-[13px] text-blue">Edited during the run.</p>}
+      {(step.expansions ?? 0) > 1 && <p className="note text-[13px] text-graphite">Branches rebuilt from a new list. The cost includes earlier branches; replay shows their work.</p>}
       {!readOnly && <StepControls key={step.id} state={state} id={step.id} />}
       {isLeaf(step) ? (
         attempts.length ? (

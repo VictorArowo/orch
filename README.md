@@ -179,6 +179,8 @@ Before each model call orch reserves its worst case: the prompt's UTF-8 byte cou
 
 Re-running a step starts a new attempt and keeps the old ones. Each attempt records the version of every input it read, so steps that read an output which has since changed show as stale, and so do the steps that read those.
 
+When a list-producing step is re-run with `--cascade`, fan-outs that read it rebuild their branches from the new list before downstream work starts. Without cascading, the old branches remain visible and stale; re-run their box (or use the run page's stale-work button) to rebuild them. New branches come from the template, so edits made to individual old branches are not copied. Earlier branches remain in replay and their costs still count against the cap. Branches with active jobs must settle before they can be rebuilt. An empty list, or a skipped list-producing step, makes zero branches and lets the run continue.
+
 ## Tests
 
 ```bash
