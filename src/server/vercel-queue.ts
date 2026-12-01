@@ -24,6 +24,7 @@ export const queuedRunHandler = queue.handleCallback<{ runId: string }>(async (m
   try {
     const { engine } = await runtime({ store, master });
     await consumeRun(store, engine, message.runId, metadata.messageId, publishRun);
+    console.log(`queue processed ${message.runId}`);
   } finally {
     await store.close();
   }

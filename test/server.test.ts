@@ -424,6 +424,8 @@ describe("steering over HTTP", () => {
 
 it("an API-only server streams external worker events and can restart without pausing the run", async () => {
   await start({ executeWorkers: false });
+  const health = await fetch(`${server.url}/api/health`);
+  expect(health.headers.get("x-orch-execution")).toBe("external");
   const c = await signedUp();
   const t = (await c.call<{ tree: unknown }>("/api/tree?path=examples/vector-dbs.tree.json")).json.tree;
   const created = await c.call<{ runId: string }>("/api/runs", { tree: t, panel: "starter", capUsd: 0.5 });

@@ -37,6 +37,7 @@ Attach Neon Free through Vercel Marketplace and set these Production variables:
 | --- | --- |
 | `DATABASE_URL` | Shared Postgres URL, with TLS |
 | `ORCH_MASTER_KEY` | Stable 32-byte base64 encryption key; generate once |
+| `ORCH_QUEUE` | `vercel` to enable durable dispatch from the API container |
 | `CRON_SECRET` | Random secret authenticating the recovery cron |
 
 All services receive the same deployment environment. The image already sets
@@ -111,8 +112,9 @@ allow streaming requests. Allow 30 seconds for graceful shutdown. A call cut
 off mid-flight counts against the budget at its full reservation, since the
 provider may still bill it.
 
-The default `orch serve` command combines API and worker for simple portable
-hosting. To separate them, run the image with `node dist/cli/main.js api` and
+The compose file explicitly runs `orch serve`, combining API and worker for
+simple portable hosting. The image itself defaults to `orch api` so a platform
+that ignores command overrides cannot accidentally start background workers. To separate them, run the image with `node dist/cli/main.js api` and
 `node dist/cli/main.js worker` in separate containers against the same database
 and master key. Multiple API replicas and workers share events and SQL leases.
 Workers expose only `/api/health`, not the account API.

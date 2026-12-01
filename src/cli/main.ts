@@ -604,7 +604,7 @@ async function cmdServe(flags: Flags, mode: "serve" | "api" | "worker" = "serve"
     secureCookies: process.env.ORCH_SECURE_COOKIES === "1",
     executeWorkers: mode === "serve",
   };
-  if (mode === "api" && process.env.VERCEL === "1") {
+  if (mode === "api" && (process.env.ORCH_QUEUE === "vercel" || process.env.VERCEL === "1")) {
     const { publishRun } = await import("../server/vercel-queue.ts");
     serveOpts.dispatch = (runId) => dispatchPending(store, publishRun, runId);
   }

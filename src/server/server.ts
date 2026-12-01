@@ -175,8 +175,9 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
   // ---- Routes ----
 
   const open: [string, RegExp, PublicHandler][] = [
-    ["GET", /^\/api\/health$/, async () => {
+    ["GET", /^\/api\/health$/, async ({ res }) => {
       await store.sql.query("SELECT 1");
+      res.setHeader("X-Orch-Execution", opts.dispatch ? "queue" : runner ? "embedded" : "external");
       return { ok: true };
     }],
     ["GET", /^\/api\/demos$/, async () => demoSummaries],
