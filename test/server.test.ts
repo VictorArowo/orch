@@ -10,6 +10,7 @@ import { apply, emptyState } from "../src/core/state.ts";
 import type { Gateway } from "../src/gateway/gateway.ts";
 import { MockGateway } from "../src/gateway/mock.ts";
 import type { MasterKeys } from "../src/server/crypto.ts";
+import { runtime, startRunner } from "../src/server/runtime.ts";
 import { serve, type ServeOptions } from "../src/server/server.ts";
 import { openStore } from "../src/store/open.ts";
 import type { SqlStore } from "../src/store/sql-store.ts";
@@ -418,4 +419,27 @@ describe("steering over HTTP", () => {
     expect((await other.call(`/api/runs/${runId}/steps/b/hold`, {})).status).toBe(404);
     expect((await other.call(`/api/runs/${runId}/rerun`, { stepIds: ["b"] })).status).toBe(404);
   });
+});
+
+
+it("an API-only server streams external worker events and can restart without pausing the run", async () => {
+  await start({ executeWorkers: false });
+  const c = await signedUp();
+  const t = (await c.call<{ tree: unknown }>("/api/tree?path=examples/vector-dbs.tree.json")).json.tree;
+  const created = await c.call<{ runId: string }>("/api/runs", { tree: t, panel: "starter", capUsd: 0.5 });
+  const id = created.json.runId;
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  expect((await store.readEvents(id)).some((e) => e.type === "call.reserved")).toBe(false);
+  const external = await runtime({ store, master, openRouter: standIn });
+  const runner = await startRunner(store, external.engine, 20);
+  try {
+    const events = await stream(c, id, (e) => e.type === "run.done");
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    const second = await c.call<{ runId: string }>("/api/runs", { tree: t, panel: "starter", capUsd: 0.5 });
+    await server.close();
+    await expect.poll(async () => (await external.engine.state(second.json.runId)).status, { timeout: 10_000 }).toBe("done");
+    expect((await store.readEvents(second.json.runId)).some((e) => e.type === "run.paused")).toBe(false);
+  } finally {
+    await runner.close();
+  }
 });

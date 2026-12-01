@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_per_step
   ON jobs (run_id, step_id) WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS events_run_lifecycle ON events (run_id, seq DESC)
+  WHERE type IN ('run.started', 'run.resumed', 'run.paused', 'run.done', 'run.stopped');
 CREATE INDEX IF NOT EXISTS jobs_claimable ON jobs (run_id, status, run_after);
 
 -- Runs started from the web belong to an account; CLI runs belong to no one.
@@ -117,6 +119,24 @@ export class SqlStore implements Store {
       createdAt: new Date(r.created_at).toISOString(),
       lastSeq: r.last_seq,
     }));
+  }
+
+  // Discovery must not use the paginated history list: old runs still need
+  // workers. Read the authoritative lifecycle events using a partial index.
+  async runnableRuns(): Promise<string[]> {
+    const rows = await this.db.query<{ id: string }>(`
+      SELECT r.id FROM runs r
+      JOIN events first ON first.run_id = r.id AND first.seq = 1
+      JOIN LATERAL (
+        SELECT type, body FROM events WHERE run_id = r.id
+          AND type IN ('run.started', 'run.resumed', 'run.paused', 'run.done', 'run.stopped')
+        ORDER BY seq DESC LIMIT 1
+      ) latest ON true
+      WHERE r.user_id IS NOT NULL AND first.body->>'gateway' = 'openrouter'
+        AND (latest.type IN ('run.started', 'run.resumed')
+          OR (latest.type = 'run.paused' AND latest.body->>'reason' = 'the engine service stopped'))
+      ORDER BY r.created_at, r.id`);
+    return rows.map((r) => r.id);
   }
 
   async withRunLock<T>(

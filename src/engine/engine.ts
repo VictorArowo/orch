@@ -105,6 +105,7 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
   private readonly isWorkerDead: (id: string) => boolean;
   private readonly cache = new Map<string, RunState>();
   private killed = false;
+  private draining = false;
   private wake: (() => void)[] = [];
   // The call each of this engine's jobs has under way, so pausing or skipping
   // its step can stop it.
@@ -337,6 +338,22 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
     return this.refresh(runId);
   }
 
+  // Stop taking work and interrupt calls, but leave the durable run running.
+  // Await the outstanding drive() promises before closing the database.
+  drain(): void {
+    this.draining = true;
+    for (const f of this.inFlight.values()) f.controller.abort();
+    this.notify();
+  }
+
+  // Resume only pauses made by the old combined server on shutdown. Checking
+  // under the run lock prevents a concurrent user pause from being undone.
+  async recoverServicePause(runId: string): Promise<void> {
+    await this.locked(runId, (s) => ({
+      events: s.status === "paused" && s.reason === "the engine service stopped" ? [{ type: "run.resumed" }] : [],
+    }));
+  }
+
   // Simulate a crash: stop touching the store at once, without cleaning up.
   kill(): void {
     this.killed = true;
@@ -470,7 +487,7 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
   private async workerLoop(runId: string): Promise<void> {
     let lastTick = 0;
     try {
-      while (!this.killed) {
+      while (!this.killed && !this.draining) {
         const job = await this.store.claimJob(runId, this.workerId, this.leaseMs);
         this.guard();
         if (job) {
@@ -512,16 +529,27 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
 
   private async runJob(job: Job): Promise<void> {
     let lost = false;
+    let checking: Promise<void> | undefined;
     const beat = setInterval(() => {
-      if (this.killed) return;
-      this.store.heartbeat(job.id, this.workerId, this.leaseMs).then(
-        (ok) => (lost ||= !ok),
-        () => {},
-      );
-    }, Math.max(50, this.leaseMs / 3));
+      if (this.killed || checking) return;
+      checking = (async () => {
+        try {
+          if (!(await this.store.heartbeat(job.id, this.workerId, this.leaseMs))) lost = true;
+          if (!lost) await this.refresh(job.runId);
+        } catch {
+          // Do not keep spending when we cannot establish ownership.
+          lost = true;
+        }
+        if (lost) this.inFlight.get(job.id)?.controller.abort();
+      })().finally(() => { checking = undefined; });
+    }, Math.max(50, Math.min(250, this.leaseMs / 3)));
     try {
       for (;;) {
         if (lost) throw new LostLeaseError(job.id);
+        if (this.draining) {
+          await this.store.releaseJob(job.id, this.workerId, 0);
+          return;
+        }
         const state = await this.refresh(job.runId);
         if (state.status !== "running") {
           await this.store.finishJob(job.id, this.workerId, "cancelled");
@@ -548,6 +576,7 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
       throw err;
     } finally {
       clearInterval(beat);
+      await checking;
     }
   }
 
@@ -718,6 +747,7 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
   > {
     const gateway = this.gatewayFor(this.cache.get(job.runId)!.owner);
     const prices = await Promise.all(calls.map((c) => gateway.price(c.model)));
+    if (this.draining) return { kind: "wait" };
     const amounts = calls.map((c, i) => worstCase(prices[i]!, c.messages, c.maxTokens));
     const total = amounts.reduce((a, b) => a + b, 0);
     const base = attempt.callIds.length;
@@ -726,6 +756,9 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
     const { result: decision } = await this.locked<"ok" | "wait" | "blocked">(
       job.runId,
       (s) => {
+        if (this.draining || s.status !== "running" || isHeld(s, job.stepId) || s.steps[job.stepId]?.leafStatus === "done") {
+          return { events: [], result: "wait" };
+        }
         const d = decide({ cap: s.cap, spentNanos: s.spentNanos, reservedNanos: s.reservedNanos }, total);
         if (d.kind === "wait") return { events: [], result: "wait" };
         if (d.kind === "blocked") {
@@ -756,10 +789,13 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
 
     const controller = new AbortController();
     this.inFlight.set(job.id, { runId: job.runId, stepId: job.stepId, controller });
+    const current = this.cache.get(job.runId)!;
+    if (this.draining || isHeld(current, job.stepId) || current.steps[job.stepId]?.leafStatus === "done") controller.abort();
     const settled = await Promise.all(
       calls.map(async (c, i) => {
         const started = Date.now();
         try {
+          controller.signal.throwIfAborted();
           const res = await gateway.complete(
             {
             model: c.model,

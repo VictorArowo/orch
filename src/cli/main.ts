@@ -34,6 +34,7 @@ import { hash, MockGateway } from "../gateway/mock.ts";
 import { OpenRouterGateway } from "../gateway/openrouter.ts";
 import { redact } from "../gateway/redact.ts";
 import { loadMasterKeys } from "../server/crypto.ts";
+import { worker } from "../server/worker.ts";
 import { serve } from "../server/server.ts";
 import { listenOptions } from "../server/config.ts";
 import { describeTarget, openStore } from "../store/open.ts";
@@ -52,6 +53,8 @@ Usage:
   orch show <run-id> [<step-id>]
   orch runs
   orch serve [--host <address>] [--port <n>]
+  orch api [--host <address>] [--port <n>]
+  orch worker [--host <address>] [--port <n>]
   orch export-demo <run-id> <slug> [--out <file>]
 
 Options for plan and run:
@@ -575,7 +578,7 @@ async function cmdRuns(flags: Flags) {
   }
 }
 
-async function cmdServe(flags: Flags) {
+async function cmdServe(flags: Flags, mode: "serve" | "api" | "worker" = "serve") {
   if (flags.mock) throw new UsageError("the engine service only runs real models; use --mock with orch run instead");
   const listen = listenOptions(flags, process.env);
   if (process.env.NODE_ENV === "production" && !process.env.ORCH_MASTER_KEY && !process.env.ORCH_MASTER_KEYS) {
@@ -598,9 +601,10 @@ async function cmdServe(flags: Flags) {
     ...listen,
     planCapUsd,
     secureCookies: process.env.ORCH_SECURE_COOKIES === "1",
+    executeWorkers: mode === "serve",
   };
-  const server = await serve(serveOpts);
-  console.log(`orch engine on ${server.url}. Runs use each account's own OpenRouter key. Ctrl-C to stop.`);
+  const server = mode === "worker" ? await worker({ ...serveOpts, ...listen }) : await serve(serveOpts);
+  console.log(`orch ${mode} listening on ${listen.host}:${listen.port}. Ctrl-C to stop.`);
   await new Promise<void>((resolve) => {
     const stop = () => {
       process.off("SIGINT", stop);
@@ -610,7 +614,7 @@ async function cmdServe(flags: Flags) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
   });
-  console.log("Stopping: pausing runs in progress…");
+  console.log("Stopping: returning unfinished work to the queue…");
   await server.close();
   await store.close();
 }
@@ -681,7 +685,9 @@ async function main() {
     case "export-demo":
       return cmdExportDemo(args, flags);
     case "serve":
-      return cmdServe(flags);
+    case "api":
+    case "worker":
+      return cmdServe(flags, cmd);
     default:
       throw new UsageError(`unknown command "${cmd}"`);
   }

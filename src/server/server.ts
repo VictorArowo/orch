@@ -9,8 +9,7 @@ import { usdToNanos } from "../core/money.ts";
 import { PanelError, parsePanel, type Panel } from "../core/panel.ts";
 import { DEFAULT_LIMITS, parseTree, TreeError, type Limits } from "../core/tree.ts";
 import { Engine } from "../engine/engine.ts";
-import { GatewayError, type Gateway } from "../gateway/gateway.ts";
-import { OpenRouterGateway } from "../gateway/openrouter.ts";
+import type { Gateway } from "../gateway/gateway.ts";
 import { redact } from "../gateway/redact.ts";
 import { plan, PlanError } from "../planner/planner.ts";
 import type { SqlStore } from "../store/sql-store.ts";
@@ -20,6 +19,7 @@ import { authorizeUrl, checkKey, exchangeCode, KeyRejectedError, looksLikeOpenRo
 import { RateLimiter } from "./rate-limit.ts";
 import { SavedTrees } from "./trees.ts";
 import { loadRecordings } from "./recordings.ts";
+import { runtime, startRunner } from "./runtime.ts";
 import { recordingSummary } from "../core/recording.ts";
 
 // The engine as an HTTP service for the web app: accounts and sessions,
@@ -38,6 +38,7 @@ export interface ServeOptions {
   port: number;
   host?: string;
   planCapUsd?: number;
+  executeWorkers?: boolean;
   // Mark cookies Secure (serve over HTTPS in production).
   secureCookies?: boolean;
   // For tests: how to reach OpenRouter's account endpoints.
@@ -66,7 +67,6 @@ type Handler = (ctx: Ctx & { user: User }) => Promise<unknown>;
 type PublicHandler = (ctx: Ctx) => Promise<unknown>;
 
 const EXAMPLE_DIRS = ["examples", "examples/planned"];
-const SERVICE_STOPPED = "the engine service stopped";
 const SESSION_COOKIE = "orch_session";
 const PKCE_COOKIE = "orch_pkce";
 const STREAMING = Symbol("streaming");
@@ -111,46 +111,13 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
   // Every run calls real models on its owner's key.
   const GATEWAY = "openrouter";
   const fetchFn = opts.fetch ?? fetch;
-  const accounts = new AccountStore(store.sql, opts.master);
-  await accounts.init();
+  const { accounts, engine, gatewayFor } = await runtime(opts);
   const trees = new SavedTrees(store.sql);
   await trees.init();
-  const makeOpenRouter = opts.openRouter ?? ((key: () => Promise<string>) => new OpenRouterGateway(key));
-  const gatewayFor = (owner: string | undefined): Gateway => {
-    return makeOpenRouter(async () => {
-      const key = owner ? await accounts.useKey(owner, "openrouter") : undefined;
-      if (!key) throw new GatewayError("no OpenRouter key is connected to this account; add one in Settings", false);
-      return key;
-    });
-  };
-  const engine = new Engine({ store, gateway: gatewayFor });
-  const driving = new Map<string, Promise<unknown>>();
-  const listeners = new Map<string, Set<(e: RunEvent) => void>>();
+  const runner = opts.executeWorkers === false ? undefined : await startRunner(store, engine);
   const signInLimit = new RateLimiter(10, 10 * 60_000);
   const signUpLimit = new RateLimiter(20, 60 * 60_000);
-
-  engine.on("event", (e) => {
-    for (const fn of listeners.get(e.runId) ?? []) fn(e);
-  });
-
-  const drive = (runId: string) => {
-    if (driving.has(runId)) return;
-    const p = engine
-      .drive(runId)
-      .catch((err) => console.error(`run ${runId}: ${redact(String(err))}`))
-      .finally(() => driving.delete(runId));
-    driving.set(runId, p);
-  };
-
-  // Pick up runs that were going when the service last stopped.
-  for (const r of await store.listRuns()) {
-    const s = await engine.state(r.runId);
-    const wasGoing = s.status === "running" || (s.status === "paused" && s.reason === SERVICE_STOPPED);
-    if (wasGoing && s.gateway === GATEWAY) {
-      await engine.resume(r.runId);
-      drive(r.runId);
-    }
-  }
+  const streams = new Set<() => void>();
 
   // ---- Helpers ----
 
@@ -314,10 +281,8 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
       async ({ user, body, res }) => {
         const password = typeof body.password === "string" ? body.password : "";
         if (!(await verifyPassword(password, (await accounts.passwordHash(user.id)) ?? ""))) throw new HttpError(403, "your password isn't right");
-        for (const r of await store.listRuns({ owner: user.id })) {
-          if (driving.has(r.runId)) await engine.pause(r.runId, "the account was deleted").catch(() => {});
-        }
-        await Promise.allSettled([...driving.values()]);
+        // Cascading deletion removes job leases too. Remote workers observe
+        // that loss on their control poll and abort any in-flight calls.
         await accounts.deleteUser(user.id);
         setCookie(res, SESSION_COOKIE, "", 0);
         return { ok: true };
@@ -543,7 +508,6 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         if (isDrafted(body.drafted)) createOpts.drafted = body.drafted;
         const runId = await engine.createRun(createOpts);
         await engine.start(runId);
-        drive(runId);
         return { runId };
       },
     ],
@@ -558,7 +522,6 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         await ownRun(user, runId);
         if (action !== "hold") await needKey(user);
         await steer(() => engine[action](runId, stepId));
-        if (action !== "hold") drive(runId);
         return { ok: true };
       },
     ],
@@ -587,7 +550,6 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         const rerunOpts: { model?: string; cascade?: boolean } = { cascade: body.cascade === true };
         if (typeof body.model === "string" && body.model) rerunOpts.model = body.model;
         const steps = await steer(() => engine.rerun(runId, stepIds, rerunOpts));
-        drive(runId);
         return { steps };
       },
     ],
@@ -616,7 +578,6 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         const resumeOpts: { capNanos?: number } = {};
         if (body.capUsd !== undefined) resumeOpts.capNanos = usdToNanos(money(body.capUsd, "the spending limit"));
         await engine.resume(runId, resumeOpts);
-        drive(runId);
         return { ok: true };
       },
     ],
@@ -641,22 +602,39 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
           sent = e.seq;
           res.write(`id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`);
         };
-        // Listen first and hold live events back, so nothing slips between
-        // reading the log and switching to live.
-        const held: RunEvent[] = [];
-        let live = false;
-        const listener = (e: RunEvent) => (live ? send(e) : held.push(e));
-        let set = listeners.get(runId);
-        if (!set) listeners.set(runId, (set = new Set()));
-        set.add(listener);
-        const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
-        req.on("close", () => {
+        // Tail the database, so any API replica can deliver worker events.
+        // A sequential poll preserves ordering and cannot miss the handoff
+        // from replay to live. Reconnect periodically using Last-Event-ID.
+        let closed = false;
+        let poll: ReturnType<typeof setTimeout> | undefined;
+        const close = () => {
+          closed = true;
+          clearTimeout(poll);
+          clearTimeout(expiry);
           clearInterval(keepAlive);
-          set!.delete(listener);
-        });
-        for (const e of await store.readEvents(runId, sent)) send(e);
-        for (const e of held) send(e);
-        live = true;
+          streams.delete(close);
+          res.end();
+        };
+        const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
+        const expiry = setTimeout(close, 25_000);
+        streams.add(close);
+        res.on("close", close);
+        res.flushHeaders();
+        const tail = async () => {
+          try {
+            if ((await store.ownerOf(runId)) !== user.id) return close();
+            for (const e of await store.readEvents(runId, sent)) {
+              if (closed) return;
+              send(e);
+              // Reconnect slow clients instead of buffering unbounded data.
+              if (res.writableLength > 1_000_000) return close();
+            }
+          } catch {
+            return close();
+          }
+          if (!closed) poll = setTimeout(() => { void tail(); }, 250);
+        };
+        await tail();
         return STREAMING;
       },
     ],
@@ -708,10 +686,10 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
     engine,
     accounts,
     async close() {
+      for (const close of streams) close();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
-      for (const runId of driving.keys()) await engine.pause(runId, SERVICE_STOPPED).catch(() => {});
-      await Promise.allSettled([...driving.values()]);
+      await runner?.close();
     },
   };
 }

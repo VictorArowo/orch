@@ -30,7 +30,20 @@ function pgDb(pool: pg.Pool): SqlDb {
       return (await pool.query(text, params)).rows as T[];
     },
     async exec(text: string) {
-      await pool.query(text);
+      // API replicas and daemons may initialize the same schema together.
+      // Serialize DDL across connections (including first-ever deployment).
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(734291)");
+        await client.query(text);
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
     },
     async tx<T>(fn: (c: SqlClient) => Promise<T>) {
       const client = await pool.connect();
