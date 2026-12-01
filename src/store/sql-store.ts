@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- A durable outbox: lifecycle changes and their wakeups commit together.
+CREATE TABLE IF NOT EXISTS run_dispatch (
+  run_id text PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  seq integer NOT NULL,
+  sent_seq integer NOT NULL DEFAULT 0
+);
+
 CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_per_step
   ON jobs (run_id, step_id) WHERE status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS events_run_lifecycle ON events (run_id, seq DESC)
@@ -139,6 +146,22 @@ export class SqlStore implements Store {
     return rows.map((r) => r.id);
   }
 
+  async pendingDispatch(runId?: string): Promise<{ runId: string; seq: number }[]> {
+    const rows = await this.db.query<{ run_id: string; seq: number }>(`
+      SELECT d.run_id, d.seq FROM run_dispatch d
+      JOIN runs r ON r.id = d.run_id
+      JOIN events e ON e.run_id = r.id AND e.seq = 1
+      WHERE d.seq > d.sent_seq AND r.user_id IS NOT NULL
+        AND e.body->>'gateway' = 'openrouter'
+        AND ($1::text IS NULL OR d.run_id = $1)
+      ORDER BY r.created_at LIMIT 100`, [runId ?? null]);
+    return rows.map((r) => ({ runId: r.run_id, seq: r.seq }));
+  }
+
+  async markDispatched(runId: string, seq: number): Promise<void> {
+    await this.db.query(`UPDATE run_dispatch SET sent_seq = GREATEST(sent_seq, $2) WHERE run_id = $1`, [runId, seq]);
+  }
+
   async withRunLock<T>(
     runId: string,
     afterSeq: number,
@@ -183,6 +206,13 @@ export class SqlStore implements Store {
           [runId, seq, body.type, JSON.stringify(body)],
         );
         appended.push(toEvent(rows[0]!));
+        if (body.type === "run.started" || body.type === "run.resumed") {
+          await c.query(`INSERT INTO run_dispatch (run_id, seq) VALUES ($1, $2)
+            ON CONFLICT (run_id) DO UPDATE SET seq = EXCLUDED.seq`, [runId, seq]);
+        }
+        if (body.type === "run.done" || body.type === "run.stopped" || body.type === "run.paused") {
+          await c.query(`DELETE FROM run_dispatch WHERE run_id = $1`, [runId]);
+        }
       }
       if (appended.length) await c.query(`UPDATE runs SET last_seq = $2 WHERE id = $1`, [runId, seq]);
       if (write.cancelQueued) {

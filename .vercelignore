@@ -1,0 +1,11 @@
+.git
+.claude
+.orch
+.env*
+.vercel
+node_modules
+**/node_modules
+dist
+web/.next
+*.tsbuildinfo
+test

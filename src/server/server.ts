@@ -39,6 +39,7 @@ export interface ServeOptions {
   host?: string;
   planCapUsd?: number;
   executeWorkers?: boolean;
+  dispatch?: (runId?: string) => Promise<void>;
   // Mark cookies Secure (serve over HTTPS in production).
   secureCookies?: boolean;
   // For tests: how to reach OpenRouter's account endpoints.
@@ -118,6 +119,10 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
   const signInLimit = new RateLimiter(10, 10 * 60_000);
   const signUpLimit = new RateLimiter(20, 60 * 60_000);
   const streams = new Set<() => void>();
+  const dispatch = async (runId?: string) => {
+    try { await opts.dispatch?.(runId); }
+    catch (err) { console.error(`queue dispatch: ${redact(String(err))}`); }
+  };
 
   // ---- Helpers ----
 
@@ -481,6 +486,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
       "GET",
       /^\/api\/runs$/,
       async ({ user }) => {
+        await dispatch();
         const out = [];
         for (const r of await store.listRuns({ owner: user.id })) {
           const s = await engine.state(r.runId);
@@ -508,6 +514,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         if (isDrafted(body.drafted)) createOpts.drafted = body.drafted;
         const runId = await engine.createRun(createOpts);
         await engine.start(runId);
+        await dispatch(runId);
         return { runId };
       },
     ],
@@ -522,6 +529,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         await ownRun(user, runId);
         if (action !== "hold") await needKey(user);
         await steer(() => engine[action](runId, stepId));
+        await dispatch(runId);
         return { ok: true };
       },
     ],
@@ -550,6 +558,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         const rerunOpts: { model?: string; cascade?: boolean } = { cascade: body.cascade === true };
         if (typeof body.model === "string" && body.model) rerunOpts.model = body.model;
         const steps = await steer(() => engine.rerun(runId, stepIds, rerunOpts));
+        await dispatch(runId);
         return { steps };
       },
     ],
@@ -578,6 +587,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
         const resumeOpts: { capNanos?: number } = {};
         if (body.capUsd !== undefined) resumeOpts.capNanos = usdToNanos(money(body.capUsd, "the spending limit"));
         await engine.resume(runId, resumeOpts);
+        await dispatch(runId);
         return { ok: true };
       },
     ],
@@ -589,6 +599,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
       async ({ user, req, res, params }) => {
         const runId = params[0]!;
         await ownRun(user, runId);
+        await dispatch(runId);
         const url = new URL(req.url!, "http://x");
         let sent = Number(req.headers["last-event-id"] ?? url.searchParams.get("after") ?? 0) || 0;
         res.writeHead(200, {

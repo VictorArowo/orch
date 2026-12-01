@@ -333,15 +333,25 @@ export class Engine extends EventEmitter<{ event: [RunEvent] }> {
   // can work on the same run at the same time.
   async drive(runId: string, opts: { workers?: number } = {}): Promise<RunState> {
     const state = await this.refresh(runId);
-    const loops = Array.from({ length: opts.workers ?? state.concurrency }, () => this.workerLoop(runId));
-    await Promise.all(loops);
+    const loops = Array.from({ length: opts.workers ?? state.concurrency }, () => this.workerLoop(runId).catch((err) => {
+      this.drain();
+      throw err;
+    }));
+    const settled = await Promise.allSettled(loops);
+    const failed = settled.find((result) => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
     return this.refresh(runId);
   }
 
   // Stop taking work and interrupt calls, but leave the durable run running.
   // Await the outstanding drive() promises before closing the database.
-  drain(): void {
+  yieldWork(): void {
     this.draining = true;
+    this.notify();
+  }
+
+  drain(): void {
+    this.yieldWork();
     for (const f of this.inFlight.values()) f.controller.abort();
     this.notify();
   }

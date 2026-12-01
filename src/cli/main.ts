@@ -34,6 +34,7 @@ import { hash, MockGateway } from "../gateway/mock.ts";
 import { OpenRouterGateway } from "../gateway/openrouter.ts";
 import { redact } from "../gateway/redact.ts";
 import { loadMasterKeys } from "../server/crypto.ts";
+import { dispatchPending } from "../server/dispatch.ts";
 import { worker } from "../server/worker.ts";
 import { serve } from "../server/server.ts";
 import { listenOptions } from "../server/config.ts";
@@ -603,6 +604,10 @@ async function cmdServe(flags: Flags, mode: "serve" | "api" | "worker" = "serve"
     secureCookies: process.env.ORCH_SECURE_COOKIES === "1",
     executeWorkers: mode === "serve",
   };
+  if (mode === "api" && process.env.VERCEL === "1") {
+    const { publishRun } = await import("../server/vercel-queue.ts");
+    serveOpts.dispatch = (runId) => dispatchPending(store, publishRun, runId);
+  }
   const server = mode === "worker" ? await worker({ ...serveOpts, ...listen }) : await serve(serveOpts);
   console.log(`orch ${mode} listening on ${listen.host}:${listen.port}. Ctrl-C to stop.`);
   await new Promise<void>((resolve) => {

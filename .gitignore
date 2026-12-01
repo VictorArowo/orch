@@ -6,3 +6,7 @@ dist/
 .DS_Store
 web/.next/
 web/next-env.d.ts
+
+.vercel/
+.env*
+!.env.example

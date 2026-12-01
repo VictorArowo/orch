@@ -4,7 +4,7 @@ services:
       context: ..
       dockerfile: Dockerfile
     restart: unless-stopped
-    stop_grace_period: 210s
+    stop_grace_period: 30s
     environment:
       NODE_ENV: production
       ORCH_HOST: 0.0.0.0

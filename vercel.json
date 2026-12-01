@@ -1,0 +1,54 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": [
+    "iad1"
+  ],
+  "services": {
+    "web": {
+      "root": "web",
+      "framework": "nextjs",
+      "buildCommand": "ORCH_VERCEL_SERVICES=1 pnpm build",
+      "functions": {
+        "src/app/internal/queue/route.ts": {
+          "experimentalTriggers": [
+            {
+              "type": "queue/v2beta",
+              "topic": "orch-runs",
+              "maxConcurrency": 2
+            }
+          ]
+        }
+      }
+    },
+    "api": {
+      "root": ".",
+      "runtime": "container",
+      "entrypoint": "Dockerfile",
+      "command": [
+        "node",
+        "dist/cli/main.js",
+        "api"
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "web"
+      }
+    }
+  ],
+  "crons": [
+    {
+      "path": "/internal/recover",
+      "schedule": "0 10 * * *"
+    }
+  ]
+}

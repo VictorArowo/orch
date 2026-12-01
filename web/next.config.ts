@@ -8,7 +8,9 @@ const nextConfig: NextConfig = {
   // The engine's reducer and tree code are shared with the browser.
   transpilePackages: ["orch"],
   devIndicators: false,
+  serverExternalPackages: ["pg", "@electric-sql/pglite"],
   async rewrites() {
+    if (process.env.ORCH_VERCEL_SERVICES === "1") return [];
     return [{ source: "/api/:path*", destination: `${engine}/api/:path*` }];
   },
 };
